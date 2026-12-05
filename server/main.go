@@ -59,6 +59,21 @@ func main() {
 		trustedProxies: parseTrustedProxies(os.Getenv("NORAV_TRUSTED_PROXIES")),
 		upgrader:       websocket.Upgrader{ReadBufferSize: 16 * 1024, WriteBufferSize: 16 * 1024, CheckOrigin: nil},
 	}
+	janitorStop := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if removed := a.sweepExpiredSessions(time.Now()); removed > 0 {
+					slog.Info("expired_sessions_swept", "removed", removed)
+				}
+			case <-janitorStop:
+				return
+			}
+		}
+	}()
 	uiMux := http.NewServeMux()
 	uiMux.HandleFunc("/api/auth/login", a.handleLogin)
 	uiMux.HandleFunc("/api/auth/friend", a.handleFriendLogin)
@@ -116,6 +131,7 @@ func main() {
 			log.Printf("server stopped: %v", err)
 		}
 	}
+	close(janitorStop)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = uiServer.Shutdown(ctx)

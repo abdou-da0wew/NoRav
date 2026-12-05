@@ -157,12 +157,25 @@ func (a *app) handleProxyOptions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		http.Error(w, "origin not allowed", http.StatusForbidden)
+		return
+	}
 	if !strings.EqualFold(parsed.Hostname(), requestHost.Hostname()) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
-	port := parsed.Port()
-	if port != portOf(a.cfg.uiAddr) && port != portOf(a.cfg.proxyAddr) {
+	// Compare against the externally visible ports. The configured listen
+	// addresses are loopback ports behind a TLS terminator and never appear in
+	// browser origins.
+	allowedPorts := map[string]struct{}{
+		portOf(a.cfg.uiAddr):    {},
+		portOf(a.cfg.proxyAddr): {},
+		a.cfg.publicUIPort:      {},
+		a.cfg.publicProxyPort:   {},
+		requestHost.Port():      {},
+	}
+	if _, ok := allowedPorts[parsed.Port()]; !ok {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}

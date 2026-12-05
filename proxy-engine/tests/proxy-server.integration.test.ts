@@ -64,7 +64,7 @@ test("starts, authenticates, opens, rejects, and revokes engine sessions", async
   };
 
   const expectedToken = createHash("sha256")
-    .update(`norav-cookie-signing:${key}`)
+    .update(`norav-internal-control:${key}`)
     .digest("hex");
 
   const engine = await startProxyEngine(config);

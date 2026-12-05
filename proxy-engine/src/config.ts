@@ -87,5 +87,9 @@ export function createInternalToken(keyFile: string): string {
     throw new Error("NoRav access key must contain at least 20 characters");
   }
 
-  return createHash("sha256").update(`norav-cookie-signing:${accessKey}`).digest("hex");
+  // Domain-separated from the Go gateway's cookie signing key
+  // ("norav-cookie-signing") so the HMAC key is never sent over the wire.
+  return createHash("sha256")
+    .update(`norav-internal-control:${accessKey}`)
+    .digest("hex");
 }

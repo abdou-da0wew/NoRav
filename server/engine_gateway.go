@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -111,8 +110,20 @@ func (a *app) validEngineURL(r *http.Request, raw, engineID string) bool {
 	if publicPort == "" {
 		publicPort = portOf(a.cfg.proxyAddr)
 	}
-	expectedHost := net.JoinHostPort(hostname, publicPort)
-	if !strings.EqualFold(parsed.Host, expectedHost) {
+	// URL parsers drop default ports, so a public proxy on 80/443 may appear
+	// with or without an explicit port in the engine URL.
+	candidates := []string{net.JoinHostPort(hostname, publicPort)}
+	if (scheme == "https" && publicPort == "443") || (scheme == "http" && publicPort == "80") {
+		candidates = append(candidates, hostname)
+	}
+	matched := false
+	for _, candidate := range candidates {
+		if strings.EqualFold(parsed.Host, candidate) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
 		return false
 	}
 	first := strings.Split(strings.Trim(parsed.Path, "/"), "/")[0]
@@ -132,6 +143,13 @@ func (a *app) handleEngineProxy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	clientIP := a.clientIP(r)
+	if !a.requestLimiter.acquire(clientIP) {
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "Too many parallel requests from this client.", http.StatusTooManyRequests)
+		return
+	}
+	defer a.requestLimiter.release(clientIP)
 	engineID := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 2)[0]
 	if descriptor := strings.IndexByte(engineID, '!'); descriptor >= 0 {
 		engineID = engineID[:descriptor]
@@ -245,7 +263,7 @@ func (a *app) requestEngineSession(r *http.Request, sessionKey, target string) (
 		return result, fmt.Errorf("build engine session request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-NoRav-Internal-Token", hex.EncodeToString(a.cfg.cookieKey))
+	req.Header.Set("X-NoRav-Internal-Token", a.cfg.internalToken)
 	client := &http.Client{
 		Timeout: 12 * time.Second,
 		Transport: &http.Transport{

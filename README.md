@@ -86,6 +86,7 @@ Let's Encrypt supports publicly trusted IP-address certificates via Certbot 5.4+
 | `NORAV_UI_ADDR` | `0.0.0.0:7845` | Dashboard listener |
 | `NORAV_PROXY_ADDR` | `0.0.0.0:8099` | Proxy gateway listener (bind to loopback behind TLS termination) |
 | `NORAV_PUBLIC_PROXY_PORT` | `8099` | Public HTTPS proxy port used to validate generated engine URLs |
+| `NORAV_PUBLIC_UI_PORT` | `7845` | Public HTTPS dashboard port used to validate browser origins |
 | `NORAV_ENGINE_PROXY_ADDR` | `127.0.0.1:17860` | Internal Hammerhead proxy listener |
 | `NORAV_ENGINE_CONTROL_ADDR` | `127.0.0.1:17862` | Internal engine control API |
 | `NORAV_ENGINE_PROXY_PORT` | `17860` | TypeScript engine HTTP listener |
@@ -128,3 +129,7 @@ The interface is split into route/feature files and uses the installed Arc regis
 ## Compatibility notes
 
 A reverse proxy cannot perfectly impersonate a full browser for every origin. Sites that require service workers, strict origin-bound APIs, certificate pinning, unusual authentication flows, WebRTC, browser extensions, or hard-coded absolute origins may partially fail. The bridge disables service-worker registration and rewrites common request/resource paths; it does not rewrite every possible JavaScript-generated URL. The proxy also intentionally rejects private/internal destinations rather than acting as a way into the VDS's private network.
+
+## Architecture audit
+
+`docs/proxy-backend-audit.md` maps the known issues, the deployment constraints (including why the proxy cannot run on serverless hosts such as Vercel), the bot-detection analysis, and the design for persistent per-user/per-site storage.

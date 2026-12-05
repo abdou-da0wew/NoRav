@@ -40,6 +40,21 @@ func TestRefreshTokenCannotReviveExpiredSession(t *testing.T) {
 	}
 }
 
+func TestSweepExpiredSessionsRemovesOnlyExpired(t *testing.T) {
+	a := &app{sessions: make(map[string]*session)}
+	a.putSession("live-session", "refresh", time.Now().Add(time.Hour))
+	a.putSession("stale-session", "refresh", time.Now().Add(-time.Minute))
+	if removed := a.sweepExpiredSessions(time.Now()); removed != 1 {
+		t.Fatalf("sweep removed %d sessions, want 1", removed)
+	}
+	if a.getSession("stale-session") != nil {
+		t.Fatal("expired session should be gone after the sweep")
+	}
+	if a.getSession("live-session") == nil {
+		t.Fatal("active session must survive the sweep")
+	}
+}
+
 func TestFriendPINLoginCreatesFriendRoleSession(t *testing.T) {
 	a := &app{
 		cfg:           config{cookieKey: []byte("test-cookie-signing-key"), secureCookie: false},

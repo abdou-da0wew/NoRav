@@ -242,6 +242,22 @@ func (a *app) rotateSession(id, currentRefresh, nextRefresh string) (time.Time, 
 
 func (a *app) deleteSession(id string) { a.mu.Lock(); delete(a.sessions, id); a.mu.Unlock() }
 
+// sweepExpiredSessions drops sessions whose expiry has passed. Expired sessions
+// are otherwise only removed when the same cookie value is presented again, so
+// abandoned sessions would otherwise accumulate without bound.
+func (a *app) sweepExpiredSessions(now time.Time) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	removed := 0
+	for id, s := range a.sessions {
+		if now.After(s.expiresAt) {
+			delete(a.sessions, id)
+			removed++
+		}
+	}
+	return removed
+}
+
 func randomToken(size int) (string, error) {
 	b := make([]byte, size)
 	if _, err := rand.Read(b); err != nil {

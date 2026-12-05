@@ -59,6 +59,19 @@ cat data/access.key
 
 Set `NORAV_ACCESS_KEY` to provide your own key, or `NORAV_ACCESS_KEY_FILE` to choose a different key file. Do not put the key in a public web page, source file, or command history.
 
+NoRav stores restart-safe session metadata in `NORAV_DATA_DIR/sessions.enc` and
+Hammerhead destination cookies in `NORAV_ENGINE_STATE_FILE` (by default,
+beside the access-key file). Both files are encrypted with AES-256-GCM and
+written atomically with restrictive permissions. The data directory must be a
+persistent volume; it cannot be a Vercel function's ephemeral filesystem.
+Website passwords are never stored by NoRav. Browser storage such as
+`localStorage` remains browser-managed and is namespaced by the stable
+Hammerhead session ID.
+
+See [`docs/backend-audit.md`](docs/backend-audit.md) for the backend issue map,
+Vercel Hobby constraints, direct-IPv4 deployment guidance, and the limits of
+browser-style proxying.
+
 ## TLS
 
 For a direct Go TLS deployment (without Nginx), the Go server supports a certificate and private key on both listeners:
@@ -91,8 +104,10 @@ Let's Encrypt supports publicly trusted IP-address certificates via Certbot 5.4+
 | `NORAV_ENGINE_PROXY_PORT` | `17860` | TypeScript engine HTTP listener |
 | `NORAV_ENGINE_CROSS_PORT` | `17861` | TypeScript engine secondary listener |
 | `NORAV_ENGINE_CONTROL_PORT` | `17862` | TypeScript engine control listener |
+| `NORAV_ENGINE_STATE_FILE` | Beside access key | Encrypted Hammerhead cookie/session snapshot |
 | `NORAV_PUBLIC_ORIGIN` | Set in engine service | Public proxy origin used to generate browser URLs |
 | `NORAV_WEB_ROOT` | `./dist` | Built frontend directory |
+| `NORAV_DATA_DIR` | `./data` | Encrypted session and access-control state |
 | `NORAV_ACCESS_KEY` | generated file | Unlock key |
 | `NORAV_ACCESS_KEY_FILE` | `./data/access.key` | Key-file path |
 | `NORAV_IO_URING` | `auto` | `auto`, `on`, or `off` |

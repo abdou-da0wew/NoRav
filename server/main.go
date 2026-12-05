@@ -59,21 +59,9 @@ func main() {
 		trustedProxies: parseTrustedProxies(os.Getenv("NORAV_TRUSTED_PROXIES")),
 		upgrader:       websocket.Upgrader{ReadBufferSize: 16 * 1024, WriteBufferSize: 16 * 1024, CheckOrigin: nil},
 	}
-	janitorStop := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				if removed := a.sweepExpiredSessions(time.Now()); removed > 0 {
-					slog.Info("expired_sessions_swept", "removed", removed)
-				}
-			case <-janitorStop:
-				return
-			}
-		}
-	}()
+	if err := a.loadPersistedSessions(); err != nil {
+		log.Fatalf("load persisted sessions: %v", err)
+	}
 	uiMux := http.NewServeMux()
 	uiMux.HandleFunc("/api/auth/login", a.handleLogin)
 	uiMux.HandleFunc("/api/auth/friend", a.handleFriendLogin)
@@ -95,6 +83,7 @@ func main() {
 		log.Fatalf("configure proxy engine gateway: %v", err)
 	}
 	a.engineProxy = engineProxy
+	a.engineControlClient = newEngineControlClient(cfg.engineControlAddr)
 
 	uiServer := &http.Server{Addr: cfg.uiAddr, Handler: securityHeaders(dashboardHeaders(a.instrument(uiMux))), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	proxyServer := &http.Server{Addr: cfg.proxyAddr, Handler: a.instrument(http.HandlerFunc(a.handleEngineProxy)), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 1 << 20}
@@ -121,6 +110,15 @@ func main() {
 	errCh := make(chan error, 2)
 	go func() { errCh <- uiServer.Serve(withServerTLS(uiListener, tlsConfig)) }()
 	go func() { errCh <- proxyServer.Serve(withServerTLS(proxyListener, tlsConfig)) }()
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			if a.removeExpiredSessions() > 0 {
+				_ = a.persistSessions()
+			}
+		}
+	}()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	select {
@@ -131,12 +129,17 @@ func main() {
 			log.Printf("server stopped: %v", err)
 		}
 	}
-	close(janitorStop)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = uiServer.Shutdown(ctx)
 	_ = proxyServer.Shutdown(ctx)
 	transport.CloseIdleConnections()
+	if a.engineControlClient != nil {
+		if clientTransport, ok := a.engineControlClient.Transport.(*http.Transport); ok {
+			clientTransport.CloseIdleConnections()
+		}
+	}
+	_ = a.persistSessions()
 	if ioUringPinned.Swap(false) {
 		aio.Unpin()
 	}

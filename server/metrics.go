@@ -36,11 +36,7 @@ func (a *app) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	if token := a.cfg.metricsToken; token != "" {
 		authorized = authorized || subtleCompareBearer(r.Header.Get("Authorization"), token)
 	}
-	// A loopback peer only counts as a trusted local client when the request was
-	// not forwarded by a reverse proxy. Behind a TLS terminator every public
-	// request arrives from loopback, so forwarded requests must present a session
-	// or a metrics token instead.
-	if !authorized && !(remoteIP(r.RemoteAddr).IsLoopback() && r.Header.Get("X-Forwarded-For") == "") {
+	if !authorized && !remoteIP(r.RemoteAddr).IsLoopback() {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}

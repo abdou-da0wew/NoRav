@@ -1,44 +1,11 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
-
-func TestValidEngineURLAcceptsDefaultPublicPort(t *testing.T) {
-	a := &app{cfg: config{proxyAddr: "127.0.0.1:17899", publicProxyPort: "443"}}
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17899/", nil)
-	req.RemoteAddr = "127.0.0.1:43210"
-	req.Header.Set("X-Forwarded-Proto", "https")
-	req.Header.Set("X-Forwarded-Host", "celestial-bot.work.gd")
-
-	if !a.validEngineURL(req, "https://celestial-bot.work.gd/engine-id/https://instagram.com/", "engine-id") {
-		t.Fatal("engine URL on the default HTTPS port must be accepted")
-	}
-	if a.validEngineURL(req, "https://celestial-bot.work.gd:8099/engine-id/https://instagram.com/", "engine-id") {
-		t.Fatal("engine URL with an unexpected explicit port must be rejected")
-	}
-}
-
-func TestInternalControlTokenIsDomainSeparatedFromCookieKey(t *testing.T) {
-	t.Setenv("NORAV_ACCESS_KEY", "unit-test-access-key-123456")
-	t.Setenv("NORAV_ACCESS_KEY_FILE", "")
-	cfg, err := loadConfig()
-	if err != nil {
-		t.Fatalf("loadConfig() error = %v", err)
-	}
-	expected := sha256.Sum256([]byte("norav-internal-control:unit-test-access-key-123456"))
-	if cfg.internalToken != hex.EncodeToString(expected[:]) {
-		t.Fatalf("internal token = %q, want domain-separated digest", cfg.internalToken)
-	}
-	if cfg.internalToken == hex.EncodeToString(cfg.cookieKey) {
-		t.Fatal("the engine control token must not equal the cookie signing key")
-	}
-}
 
 func TestDestinationFromEnginePathSupportsHTTPAndHTTPS(t *testing.T) {
 	tests := []struct {

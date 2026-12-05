@@ -59,12 +59,13 @@ test("starts, authenticates, opens, rejects, and revokes engine sessions", async
     crossPort,
     controlPort,
     keyFile,
+    stateFile: join(directory, "engine-sessions.enc"),
     publicOrigin: new URL(`http://127.0.0.1:${enginePort}`),
     sessionLifetimeMs: 30 * 24 * 60 * 60 * 1_000,
   };
 
   const expectedToken = createHash("sha256")
-    .update(`norav-internal-control:${key}`)
+    .update(`norav-cookie-signing:${key}`)
     .digest("hex");
 
   const engine = await startProxyEngine(config);

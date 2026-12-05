@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/gorilla/websocket"
@@ -34,9 +33,9 @@ type config struct {
 	uiAddr            string
 	proxyAddr         string
 	webRoot           string
+	dataDir           string
 	accessKey         []byte
 	cookieKey         []byte
-	internalToken     string
 	secureCookie      bool
 	metricsToken      string
 	tlsCertFile       string
@@ -44,7 +43,6 @@ type config struct {
 	engineProxyAddr   string
 	engineControlAddr string
 	publicProxyPort   string
-	publicUIPort      string
 }
 
 type session struct {
@@ -61,27 +59,30 @@ type session struct {
 }
 
 type app struct {
-	cfg            config
-	transport      *http.Transport
-	sessions       map[string]*session
-	mu             sync.Mutex
-	upgrader       websocket.Upgrader
-	obs            observability
-	trustedProxies []netip.Prefix
-	loginLimiter   *loginRateLimiter
-	requestLimiter *ipConcurrencyLimiter
-	friendPinHash  []byte
-	bannedIPs      map[string]bool
-	bannedDevices  map[string]bool
-	engineProxy    *httputil.ReverseProxy
+	cfg                 config
+	transport           *http.Transport
+	sessions            map[string]*session
+	mu                  sync.Mutex
+	sessionStoreMu      sync.Mutex
+	upgrader            websocket.Upgrader
+	obs                 observability
+	trustedProxies      []netip.Prefix
+	loginLimiter        *loginRateLimiter
+	requestLimiter      *ipConcurrencyLimiter
+	friendPinHash       []byte
+	bannedIPs           map[string]bool
+	bannedDevices       map[string]bool
+	engineProxy         *httputil.ReverseProxy
+	engineControlClient *http.Client
 }
 
 func loadConfig() (config, error) {
+	dataDir := envOr("NORAV_DATA_DIR", "./data")
 	key := strings.TrimSpace(os.Getenv("NORAV_ACCESS_KEY"))
 	if key == "" {
 		keyPath := os.Getenv("NORAV_ACCESS_KEY_FILE")
 		if keyPath == "" {
-			keyPath = "./data/access.key"
+			keyPath = filepath.Join(dataDir, "access.key")
 		}
 		if err := os.MkdirAll(filepath.Dir(keyPath), 0700); err != nil {
 			return config{}, fmt.Errorf("create key directory: %w", err)
@@ -109,9 +110,6 @@ func loadConfig() (config, error) {
 		return config{}, errors.New("NORAV_ACCESS_KEY must contain at least 20 characters")
 	}
 	cookieKey := sha256.Sum256([]byte("norav-cookie-signing:" + key))
-	// The engine control token is domain-separated from the cookie signing key
-	// so the HMAC key never travels over the wire, even on loopback.
-	internalToken := sha256.Sum256([]byte("norav-internal-control:" + key))
 	tlsCert := strings.TrimSpace(os.Getenv("NORAV_TLS_CERT_FILE"))
 	tlsKey := strings.TrimSpace(os.Getenv("NORAV_TLS_KEY_FILE"))
 	if (tlsCert == "") != (tlsKey == "") {
@@ -119,15 +117,14 @@ func loadConfig() (config, error) {
 	}
 	return config{
 		uiAddr: envOr("NORAV_UI_ADDR", "0.0.0.0:7845"), proxyAddr: envOr("NORAV_PROXY_ADDR", "0.0.0.0:8099"),
-		webRoot: envOr("NORAV_WEB_ROOT", "./dist"), accessKey: []byte(key), cookieKey: cookieKey[:],
-		internalToken: hex.EncodeToString(internalToken[:]),
-		secureCookie:  tlsCert != "" || strings.EqualFold(os.Getenv("NORAV_SECURE_COOKIE"), "true"),
-		metricsToken:  strings.TrimSpace(os.Getenv("NORAV_METRICS_TOKEN")),
-		tlsCertFile:   tlsCert, tlsKeyFile: tlsKey,
+		webRoot: envOr("NORAV_WEB_ROOT", "./dist"), dataDir: dataDir,
+		accessKey: []byte(key), cookieKey: cookieKey[:],
+		secureCookie: tlsCert != "" || strings.EqualFold(os.Getenv("NORAV_SECURE_COOKIE"), "true"),
+		metricsToken: strings.TrimSpace(os.Getenv("NORAV_METRICS_TOKEN")),
+		tlsCertFile:  tlsCert, tlsKeyFile: tlsKey,
 		engineProxyAddr:   envOr("NORAV_ENGINE_PROXY_ADDR", "127.0.0.1:17860"),
 		engineControlAddr: envOr("NORAV_ENGINE_CONTROL_ADDR", "127.0.0.1:17862"),
 		publicProxyPort:   envOr("NORAV_PUBLIC_PROXY_PORT", "8099"),
-		publicUIPort:      envOr("NORAV_PUBLIC_UI_PORT", "7845"),
 	}, nil
 }
 

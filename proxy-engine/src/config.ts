@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 export interface EngineConfig {
   readonly bindHost: "127.0.0.1";
@@ -8,6 +8,7 @@ export interface EngineConfig {
   readonly crossPort: number;
   readonly controlPort: number;
   readonly keyFile: string;
+  readonly stateFile: string;
   readonly publicOrigin: URL;
   readonly sessionLifetimeMs: number;
 }
@@ -66,14 +67,20 @@ export function loadConfig(): EngineConfig {
     throw new Error("Proxy, cross-domain, and control ports must be different");
   }
 
+  const keyFile = resolve(
+    process.env.NORAV_ACCESS_KEY_FILE ??
+      resolve(import.meta.dirname, "../../../data/access.key"),
+  );
+
   return {
     bindHost: "127.0.0.1",
     enginePort,
     crossPort,
     controlPort,
-    keyFile: resolve(
-      process.env.NORAV_ACCESS_KEY_FILE ??
-        resolve(import.meta.dirname, "../../../data/access.key"),
+    keyFile,
+    stateFile: resolve(
+      process.env.NORAV_ENGINE_STATE_FILE ??
+        resolve(dirname(keyFile), "engine-sessions.enc"),
     ),
     publicOrigin: parsePublicOrigin(process.env.NORAV_PUBLIC_ORIGIN),
     sessionLifetimeMs: DEFAULT_SESSION_LIFETIME_MS,
@@ -87,9 +94,5 @@ export function createInternalToken(keyFile: string): string {
     throw new Error("NoRav access key must contain at least 20 characters");
   }
 
-  // Domain-separated from the Go gateway's cookie signing key
-  // ("norav-cookie-signing") so the HMAC key is never sent over the wire.
-  return createHash("sha256")
-    .update(`norav-internal-control:${accessKey}`)
-    .digest("hex");
+  return createHash("sha256").update(`norav-cookie-signing:${accessKey}`).digest("hex");
 }

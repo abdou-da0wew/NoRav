@@ -59,6 +59,19 @@ cat data/access.key
 
 Set `NORAV_ACCESS_KEY` to provide your own key, or `NORAV_ACCESS_KEY_FILE` to choose a different key file. Do not put the key in a public web page, source file, or command history.
 
+NoRav stores restart-safe session metadata in `NORAV_DATA_DIR/sessions.enc` and
+Hammerhead destination cookies in `NORAV_ENGINE_STATE_FILE` (by default,
+beside the access-key file). Both files are encrypted with AES-256-GCM and
+written atomically with restrictive permissions. The data directory must be a
+persistent volume; it cannot be a Vercel function's ephemeral filesystem.
+Website passwords are never stored by NoRav. Browser storage such as
+`localStorage` remains browser-managed and is namespaced by the stable
+Hammerhead session ID.
+
+See [`docs/backend-audit.md`](docs/backend-audit.md) for the backend issue map,
+Vercel Hobby constraints, direct-IPv4 deployment guidance, and the limits of
+browser-style proxying.
+
 ## TLS
 
 For a direct Go TLS deployment (without Nginx), the Go server supports a certificate and private key on both listeners:
@@ -86,14 +99,15 @@ Let's Encrypt supports publicly trusted IP-address certificates via Certbot 5.4+
 | `NORAV_UI_ADDR` | `0.0.0.0:7845` | Dashboard listener |
 | `NORAV_PROXY_ADDR` | `0.0.0.0:8099` | Proxy gateway listener (bind to loopback behind TLS termination) |
 | `NORAV_PUBLIC_PROXY_PORT` | `8099` | Public HTTPS proxy port used to validate generated engine URLs |
-| `NORAV_PUBLIC_UI_PORT` | `7845` | Public HTTPS dashboard port used to validate browser origins |
 | `NORAV_ENGINE_PROXY_ADDR` | `127.0.0.1:17860` | Internal Hammerhead proxy listener |
 | `NORAV_ENGINE_CONTROL_ADDR` | `127.0.0.1:17862` | Internal engine control API |
 | `NORAV_ENGINE_PROXY_PORT` | `17860` | TypeScript engine HTTP listener |
 | `NORAV_ENGINE_CROSS_PORT` | `17861` | TypeScript engine secondary listener |
 | `NORAV_ENGINE_CONTROL_PORT` | `17862` | TypeScript engine control listener |
+| `NORAV_ENGINE_STATE_FILE` | Beside access key | Encrypted Hammerhead cookie/session snapshot |
 | `NORAV_PUBLIC_ORIGIN` | Set in engine service | Public proxy origin used to generate browser URLs |
 | `NORAV_WEB_ROOT` | `./dist` | Built frontend directory |
+| `NORAV_DATA_DIR` | `./data` | Encrypted session and access-control state |
 | `NORAV_ACCESS_KEY` | generated file | Unlock key |
 | `NORAV_ACCESS_KEY_FILE` | `./data/access.key` | Key-file path |
 | `NORAV_IO_URING` | `auto` | `auto`, `on`, or `off` |
@@ -129,7 +143,3 @@ The interface is split into route/feature files and uses the installed Arc regis
 ## Compatibility notes
 
 A reverse proxy cannot perfectly impersonate a full browser for every origin. Sites that require service workers, strict origin-bound APIs, certificate pinning, unusual authentication flows, WebRTC, browser extensions, or hard-coded absolute origins may partially fail. The bridge disables service-worker registration and rewrites common request/resource paths; it does not rewrite every possible JavaScript-generated URL. The proxy also intentionally rejects private/internal destinations rather than acting as a way into the VDS's private network.
-
-## Architecture audit
-
-`docs/proxy-backend-audit.md` maps the known issues, the deployment constraints (including why the proxy cannot run on serverless hosts such as Vercel), the bot-detection analysis, and the design for persistent per-user/per-site storage.

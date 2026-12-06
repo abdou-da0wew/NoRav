@@ -50,6 +50,7 @@ export function BrowserPage() {
   const [currentUrl, setCurrentUrl] = useState("");
   const [frameURL, setFrameURL] = useState("");
   const navigationRequest = useRef(0);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [loading, setLoading] = useState(false);
@@ -157,6 +158,38 @@ export function BrowserPage() {
     window.addEventListener("norav:navigation", onNavigation);
     return () => window.removeEventListener("norav:navigation", onNavigation);
   }, [currentUrl, historyIndex]);
+
+  useEffect(() => {
+    if (!frameURL) return;
+    let allowedOrigin: string;
+    try {
+      allowedOrigin = new URL(frameURL).origin;
+    } catch {
+      return;
+    }
+
+    const onMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== allowedOrigin ||
+        event.source !== frameRef.current?.contentWindow ||
+        !event.data ||
+        typeof event.data !== "object" ||
+        event.data.type !== "norav:navigation" ||
+        typeof event.data.url !== "string"
+      ) {
+        return;
+      }
+
+      const url = event.data.url;
+      if (!/^https?:\/\//i.test(url)) return;
+      window.dispatchEvent(
+        new CustomEvent<string>("norav:navigation", { detail: url }),
+      );
+    };
+
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [frameURL]);
 
   const openQuickLink = (url: string) => void navigateTo(url);
 
@@ -289,6 +322,7 @@ export function BrowserPage() {
               </div>
             )}
             <iframe
+              ref={frameRef}
               className={`website-frame ${frameLoaded ? "is-loaded" : ""}`}
               src={frameURL || "about:blank"}
               title={`NoRav proxy for ${shortHost(currentUrl)}`}
@@ -321,15 +355,34 @@ export function BrowserPage() {
             <div className="home-emblem" aria-hidden="true">
               <svg viewBox="0 0 80 80" role="presentation" focusable="false">
                 <defs>
-                  <linearGradient id="norav-proton-orbit" x1="12" y1="14" x2="68" y2="66" gradientUnits="userSpaceOnUse">
+                  <linearGradient
+                    id="norav-proton-orbit"
+                    x1="12"
+                    y1="14"
+                    x2="68"
+                    y2="66"
+                    gradientUnits="userSpaceOnUse"
+                  >
                     <stop stopColor="#F2B95D" />
                     <stop offset="1" stopColor="#A875FF" />
                   </linearGradient>
                 </defs>
                 <g fill="none" stroke="url(#norav-proton-orbit)" strokeWidth="1.35">
                   <ellipse cx="40" cy="40" rx="28" ry="11" />
-                  <ellipse cx="40" cy="40" rx="28" ry="11" transform="rotate(60 40 40)" />
-                  <ellipse cx="40" cy="40" rx="28" ry="11" transform="rotate(120 40 40)" />
+                  <ellipse
+                    cx="40"
+                    cy="40"
+                    rx="28"
+                    ry="11"
+                    transform="rotate(60 40 40)"
+                  />
+                  <ellipse
+                    cx="40"
+                    cy="40"
+                    rx="28"
+                    ry="11"
+                    transform="rotate(120 40 40)"
+                  />
                 </g>
                 <circle cx="40" cy="40" r="5.2" fill="var(--nr-amber)" />
                 <circle cx="68" cy="40" r="2.2" fill="#F2B95D" />

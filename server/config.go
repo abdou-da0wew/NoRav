@@ -33,6 +33,7 @@ type config struct {
 	uiAddr            string
 	proxyAddr         string
 	webRoot           string
+	dataDir           string
 	accessKey         []byte
 	cookieKey         []byte
 	secureCookie      bool
@@ -58,27 +59,30 @@ type session struct {
 }
 
 type app struct {
-	cfg            config
-	transport      *http.Transport
-	sessions       map[string]*session
-	mu             sync.Mutex
-	upgrader       websocket.Upgrader
-	obs            observability
-	trustedProxies []netip.Prefix
-	loginLimiter   *loginRateLimiter
-	requestLimiter *ipConcurrencyLimiter
-	friendPinHash  []byte
-	bannedIPs      map[string]bool
-	bannedDevices  map[string]bool
-	engineProxy    *httputil.ReverseProxy
+	cfg                 config
+	transport           *http.Transport
+	sessions            map[string]*session
+	mu                  sync.Mutex
+	sessionStoreMu      sync.Mutex
+	upgrader            websocket.Upgrader
+	obs                 observability
+	trustedProxies      []netip.Prefix
+	loginLimiter        *loginRateLimiter
+	requestLimiter      *ipConcurrencyLimiter
+	friendPinHash       []byte
+	bannedIPs           map[string]bool
+	bannedDevices       map[string]bool
+	engineProxy         *httputil.ReverseProxy
+	engineControlClient *http.Client
 }
 
 func loadConfig() (config, error) {
+	dataDir := envOr("NORAV_DATA_DIR", "./data")
 	key := strings.TrimSpace(os.Getenv("NORAV_ACCESS_KEY"))
 	if key == "" {
 		keyPath := os.Getenv("NORAV_ACCESS_KEY_FILE")
 		if keyPath == "" {
-			keyPath = "./data/access.key"
+			keyPath = filepath.Join(dataDir, "access.key")
 		}
 		if err := os.MkdirAll(filepath.Dir(keyPath), 0700); err != nil {
 			return config{}, fmt.Errorf("create key directory: %w", err)
@@ -113,7 +117,8 @@ func loadConfig() (config, error) {
 	}
 	return config{
 		uiAddr: envOr("NORAV_UI_ADDR", "0.0.0.0:7845"), proxyAddr: envOr("NORAV_PROXY_ADDR", "0.0.0.0:8099"),
-		webRoot: envOr("NORAV_WEB_ROOT", "./dist"), accessKey: []byte(key), cookieKey: cookieKey[:],
+		webRoot: envOr("NORAV_WEB_ROOT", "./dist"), dataDir: dataDir,
+		accessKey: []byte(key), cookieKey: cookieKey[:],
 		secureCookie: tlsCert != "" || strings.EqualFold(os.Getenv("NORAV_SECURE_COOKIE"), "true"),
 		metricsToken: strings.TrimSpace(os.Getenv("NORAV_METRICS_TOKEN")),
 		tlsCertFile:  tlsCert, tlsKeyFile: tlsKey,

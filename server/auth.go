@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -181,6 +182,7 @@ func (a *app) putSession(id, refresh string, expires time.Time) {
 	now := time.Now()
 	a.sessions[id] = &session{jar: jar, lastSeen: now, createdAt: now, expiresAt: expires, refreshHash: sha256.Sum256([]byte(refresh)), role: "owner"}
 	a.mu.Unlock()
+	_ = a.persistSessions()
 }
 
 func (a *app) putSessionDetails(id, refresh string, expires time.Time, role string, r *http.Request, deviceID string) {
@@ -195,6 +197,7 @@ func (a *app) putSessionDetails(id, refresh string, expires time.Time, role stri
 	a.mu.Lock()
 	a.sessions[id] = &session{jar: jar, lastSeen: now, createdAt: now, expiresAt: expires, refreshHash: sha256.Sum256([]byte(refresh)), role: role, ip: ip, userAgent: r.UserAgent(), deviceHash: deviceHash}
 	a.mu.Unlock()
+	_ = a.persistSessions()
 }
 
 func (a *app) ensureDeviceID(w http.ResponseWriter, r *http.Request) string {
@@ -223,24 +226,38 @@ func (a *app) getSession(id string) *session {
 
 func (a *app) rotateSession(id, currentRefresh, nextRefresh string) (time.Time, bool) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	s := a.sessions[id]
 	if s == nil || time.Now().After(s.expiresAt) {
 		delete(a.sessions, id)
+		a.mu.Unlock()
+		_ = a.persistSessions()
 		return time.Time{}, false
 	}
 	candidate := sha256.Sum256([]byte(currentRefresh))
 	if !hmac.Equal(candidate[:], s.refreshHash[:]) {
+		a.mu.Unlock()
 		return time.Time{}, false
 	}
 	expires := time.Now().Add(sessionLifetime)
 	s.refreshHash = sha256.Sum256([]byte(nextRefresh))
 	s.expiresAt = expires
 	s.lastSeen = time.Now()
+	a.mu.Unlock()
+	_ = a.persistSessions()
 	return expires, true
 }
 
-func (a *app) deleteSession(id string) { a.mu.Lock(); delete(a.sessions, id); a.mu.Unlock() }
+func (a *app) deleteSession(id string) {
+	a.mu.Lock()
+	delete(a.sessions, id)
+	a.mu.Unlock()
+	_ = a.persistSessions()
+	go func() {
+		if err := a.revokeEngineSession(id); err != nil {
+			log.Printf("engine session revocation failed: %v", err)
+		}
+	}()
+}
 
 func randomToken(size int) (string, error) {
 	b := make([]byte, size)

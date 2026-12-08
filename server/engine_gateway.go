@@ -76,7 +76,7 @@ func (a *app) handleProxySession(w http.ResponseWriter, r *http.Request) {
 		active.engineID = result.EngineID
 	}
 	a.mu.Unlock()
-	a.persistSessions()
+	_ = a.persistSessions()
 
 	writeJSON(w, http.StatusOK, map[string]string{"url": result.URL})
 }
@@ -229,7 +229,7 @@ func (a *app) recoverStaleEngineNavigation(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "The NoRav session expired. Unlock the dashboard and retry.", http.StatusUnauthorized)
 		return true
 	}
-	a.persistSessions()
+	_ = a.persistSessions()
 
 	http.Redirect(w, r, result.URL, http.StatusTemporaryRedirect)
 	return true
@@ -254,26 +254,20 @@ func destinationFromEnginePath(proxyPath, rawQuery string) (*url.URL, bool) {
 	return target, true
 }
 
-func newEngineControlClient() *http.Client {
-	transport := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   16,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   0,
-		ExpectContinueTimeout: time.Second,
-		DisableCompression:    true,
-		ForceAttemptHTTP2:     false,
+func newEngineControlClient(addr string) *http.Client {
+	return &http.Client{
+		Timeout: 12 * time.Second,
+		Transport: &http.Transport{
+			Proxy:        nil,
+			DialContext:  (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			MaxIdleConns: 8, MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second,
+		},
 	}
-	return &http.Client{Timeout: 12 * time.Second, Transport: transport}
 }
 
-func (a *app) controlRequest(ctx context.Context, path string, payload any, dst any) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	body, err := json.Marshal(payload)
+func (a *app) requestEngineSession(r *http.Request, sessionKey, target string) (engineSessionResponse, error) {
+	var result engineSessionResponse
+	payload, err := json.Marshal(map[string]string{"sessionKey": sessionKey, "target": target})
 	if err != nil {
 		return fmt.Errorf("prepare engine control request: %w", err)
 	}
@@ -286,7 +280,7 @@ func (a *app) controlRequest(ctx context.Context, path string, payload any, dst 
 	req.Header.Set("X-NoRav-Internal-Token", hex.EncodeToString(a.cfg.cookieKey))
 	client := a.engineControlClient
 	if client == nil {
-		client = newEngineControlClient()
+		client = newEngineControlClient(a.cfg.engineControlAddr)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -322,6 +316,38 @@ func (a *app) revokeEngineSession(sessionKey string) {
 	if err := a.controlRequest(ctx, "/revoke", map[string]string{"sessionKey": sessionKey}, nil); err != nil {
 		slogStateError("revoke_engine_session", err)
 	}
+}
+
+func (a *app) revokeEngineSession(sessionKey string) error {
+	if sessionKey == "" || a.cfg.engineControlAddr == "" {
+		return nil
+	}
+	payload, err := json.Marshal(map[string]string{"sessionKey": sessionKey})
+	if err != nil {
+		return fmt.Errorf("prepare engine revocation: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+a.cfg.engineControlAddr+"/revoke", bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("build engine revocation request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-NoRav-Internal-Token", hex.EncodeToString(a.cfg.cookieKey))
+	client := a.engineControlClient
+	if client == nil {
+		client = newEngineControlClient(a.cfg.engineControlAddr)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("revoke engine session: %w", err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("engine revocation returned status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 func rCookieValue(r *http.Request, name string) string {

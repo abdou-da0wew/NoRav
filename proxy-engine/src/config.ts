@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 export interface EngineConfig {
   readonly bindHost: "127.0.0.1";
@@ -8,6 +8,7 @@ export interface EngineConfig {
   readonly crossPort: number;
   readonly controlPort: number;
   readonly keyFile: string;
+  readonly stateFile: string;
   readonly publicOrigin: URL;
   readonly dashboardOrigin: URL;
   readonly sessionLifetimeMs: number;
@@ -66,15 +67,9 @@ export function loadConfig(): EngineConfig {
     throw new Error("Proxy, cross-domain, and control ports must be different");
   }
 
-  const publicOrigin = parseOrigin(
-    "NORAV_PUBLIC_ORIGIN",
-    process.env.NORAV_PUBLIC_ORIGIN ?? "http://127.0.0.1:8099",
-  );
-  const dashboardFallback = new URL(publicOrigin.origin);
-  dashboardFallback.port = "7845";
-  const dashboardOrigin = parseOrigin(
-    "NORAV_DASHBOARD_ORIGIN",
-    process.env.NORAV_DASHBOARD_ORIGIN ?? dashboardFallback.origin,
+  const keyFile = resolve(
+    process.env.NORAV_ACCESS_KEY_FILE ??
+      resolve(import.meta.dirname, "../../../data/access.key"),
   );
 
   return {
@@ -82,9 +77,10 @@ export function loadConfig(): EngineConfig {
     enginePort,
     crossPort,
     controlPort,
-    keyFile: resolve(
-      process.env.NORAV_ACCESS_KEY_FILE ??
-        resolve(import.meta.dirname, "../../../data/access.key"),
+    keyFile,
+    stateFile: resolve(
+      process.env.NORAV_ENGINE_STATE_FILE ??
+        resolve(dirname(keyFile), "engine-sessions.enc"),
     ),
     publicOrigin,
     dashboardOrigin,

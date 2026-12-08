@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,20 +30,20 @@ type sessionView struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
-func (a *app) stateDirectory() string {
-	if a.cfg.stateDir != "" {
-		return a.cfg.stateDir
+func (a *app) securityFile() string {
+	dir := a.cfg.dataDir
+	if dir == "" {
+		dir = "data"
 	}
-	return "data"
+	return filepath.Join(dir, "friend-access.json")
 }
 
-func (a *app) securityFile() string { return filepath.Join(a.stateDirectory(), "friend-access.json") }
-
 func (a *app) loadFriendSecurity() error {
-	if err := os.MkdirAll(a.stateDirectory(), 0700); err != nil {
-		return err
+	dir := a.cfg.dataDir
+	if dir == "" {
+		dir = "data"
 	}
-	if err := os.Chmod(a.stateDirectory(), 0700); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 	state := friendSecurityState{}
@@ -236,6 +237,11 @@ func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
 			if sess.role == "friend" {
 				revoked = append(revoked, id)
 				delete(a.sessions, id)
+				go func(sessionKey string) {
+					if err := a.revokeEngineSession(sessionKey); err != nil {
+						log.Printf("engine session revocation failed: %v", err)
+					}
+				}(id)
 			}
 		}
 	}
@@ -247,6 +253,7 @@ func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]any{"error": "Could not save friend access settings."})
 		return
 	}
+	_ = a.persistSessions()
 	writeJSON(w, 200, map[string]any{"pinEnabled": input.Enabled})
 }
 
@@ -275,11 +282,12 @@ func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var revoked []string
+	revoked := make([]string, 0, 1)
 	switch action {
 	case "revoke", "kick":
 		revoked = append(revoked, id)
 		delete(a.sessions, id)
+		revoked = append(revoked, id)
 	case "ban-ip":
 		if s.ip != "" {
 			a.bannedIPs[s.ip] = true
@@ -288,6 +296,7 @@ func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
 			if s.ip != "" && other.ip == s.ip {
 				revoked = append(revoked, sid)
 				delete(a.sessions, sid)
+				revoked = append(revoked, sid)
 			}
 		}
 	case "ban-device":
@@ -298,6 +307,7 @@ func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
 			if s.deviceHash != "" && other.deviceHash == s.deviceHash {
 				revoked = append(revoked, sid)
 				delete(a.sessions, sid)
+				revoked = append(revoked, sid)
 			}
 		}
 	default:
@@ -307,11 +317,17 @@ func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
 	}
 	err := a.saveFriendSecurityLocked()
 	a.mu.Unlock()
-	a.persistSessions()
-	a.revokeSessions(revoked)
+	for _, sessionKey := range revoked {
+		go func(key string) {
+			if revokeErr := a.revokeEngineSession(key); revokeErr != nil {
+				log.Printf("engine session revocation failed: %v", revokeErr)
+			}
+		}(sessionKey)
+	}
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": "Could not save the session action."})
 		return
 	}
+	_ = a.persistSessions()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

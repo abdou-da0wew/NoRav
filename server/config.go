@@ -34,7 +34,7 @@ type config struct {
 	uiAddr            string
 	proxyAddr         string
 	webRoot           string
-	stateDir          string
+	dataDir           string
 	accessKey         []byte
 	cookieKey         []byte
 	secureCookie      bool
@@ -69,8 +69,7 @@ type app struct {
 	transport           *http.Transport
 	sessions            map[string]*session
 	mu                  sync.Mutex
-	state               *stateStore
-	engineControlClient *http.Client
+	sessionStoreMu      sync.Mutex
 	upgrader            websocket.Upgrader
 	obs                 observability
 	trustedProxies      []netip.Prefix
@@ -80,14 +79,23 @@ type app struct {
 	bannedIPs           map[string]bool
 	bannedDevices       map[string]bool
 	engineProxy         *httputil.ReverseProxy
+	engineControlClient *http.Client
 }
 
 func loadConfig() (config, error) {
-	stateDir := envOr("NORAV_STATE_DIR", "data")
-	keyPath := envOr("NORAV_ACCESS_KEY_FILE", filepath.Join(stateDir, "access.key"))
-	providedKey := strings.TrimSpace(os.Getenv("NORAV_ACCESS_KEY"))
-	key := providedKey
+	dataDir := envOr("NORAV_DATA_DIR", "./data")
+	key := strings.TrimSpace(os.Getenv("NORAV_ACCESS_KEY"))
 	if key == "" {
+		keyPath := os.Getenv("NORAV_ACCESS_KEY_FILE")
+		if keyPath == "" {
+			keyPath = filepath.Join(dataDir, "access.key")
+		}
+		if err := os.MkdirAll(filepath.Dir(keyPath), 0700); err != nil {
+			return config{}, fmt.Errorf("create key directory: %w", err)
+		}
+		if err := os.Chmod(filepath.Dir(keyPath), 0700); err != nil {
+			return config{}, fmt.Errorf("secure key directory: %w", err)
+		}
 		if existing, err := os.ReadFile(keyPath); err == nil {
 			key = strings.TrimSpace(string(existing))
 		} else if !os.IsNotExist(err) {
@@ -150,21 +158,12 @@ func loadConfig() (config, error) {
 		}
 	}
 	return config{
-		uiAddr:            envOr("NORAV_UI_ADDR", "0.0.0.0:7845"),
-		proxyAddr:         envOr("NORAV_PROXY_ADDR", "0.0.0.0:8099"),
-		webRoot:           envOr("NORAV_WEB_ROOT", "./dist"),
-		stateDir:          stateDir,
-		accessKey:         []byte(key),
-		cookieKey:         cookieKey[:],
-		secureCookie:      secureCookie,
-		cookieDomain:      cookieDomain,
-		cookieSameSite:    cookieSameSite,
-		partitionedCookie: partitionedCookie,
-		dashboardOrigins:  dashboardOrigins,
-		publicProxyOrigin: publicProxyOrigin,
-		metricsToken:      strings.TrimSpace(os.Getenv("NORAV_METRICS_TOKEN")),
-		tlsCertFile:       tlsCert,
-		tlsKeyFile:        tlsKey,
+		uiAddr: envOr("NORAV_UI_ADDR", "0.0.0.0:7845"), proxyAddr: envOr("NORAV_PROXY_ADDR", "0.0.0.0:8099"),
+		webRoot: envOr("NORAV_WEB_ROOT", "./dist"), dataDir: dataDir,
+		accessKey: []byte(key), cookieKey: cookieKey[:],
+		secureCookie: tlsCert != "" || strings.EqualFold(os.Getenv("NORAV_SECURE_COOKIE"), "true"),
+		metricsToken: strings.TrimSpace(os.Getenv("NORAV_METRICS_TOKEN")),
+		tlsCertFile:  tlsCert, tlsKeyFile: tlsKey,
 		engineProxyAddr:   envOr("NORAV_ENGINE_PROXY_ADDR", "127.0.0.1:17860"),
 		engineControlAddr: envOr("NORAV_ENGINE_CONTROL_ADDR", "127.0.0.1:17862"),
 		publicProxyPort:   envOr("NORAV_PUBLIC_PROXY_PORT", "8099"),

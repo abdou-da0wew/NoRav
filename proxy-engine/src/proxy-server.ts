@@ -9,6 +9,7 @@ import { DestinationValidationError, parseDestination } from "./destination.js";
 import { RequestBodyError, readJsonBody } from "./http/read-json.js";
 import { logEvent } from "./logger.js";
 import { installNetworkGuard, type NetworkGuard } from "./security/dns-guard.js";
+import { SessionPersistence } from "./session-persistence.js";
 import { SessionRegistry } from "./session-registry.js";
 
 const require = createRequire(import.meta.url);
@@ -279,11 +280,14 @@ export async function startProxyEngine(config: EngineConfig): Promise<ProxyEngin
   let controlServer: Server | undefined;
   let registry: SessionRegistry | undefined;
   let cleanupTimer: NodeJS.Timeout | undefined;
+  let persistenceTimer: NodeJS.Timeout | undefined;
 
   try {
     const internalToken = createInternalTokenFromConfig(config);
     proxy = createHammerheadProxy(config);
-    registry = new SessionRegistry(proxy, config.dashboardOrigin.origin);
+    const persistence = new SessionPersistence(config.stateFile, config.keyFile);
+    registry = new SessionRegistry(proxy, persistence);
+    await registry.initialize();
 
     const handler = createControlHandler(registry, internalToken, proxy);
     controlServer = http.createServer((request, response) => {
@@ -297,6 +301,15 @@ export async function startProxyEngine(config: EngineConfig): Promise<ProxyEngin
       15 * 60 * 1_000,
     );
     cleanupTimer.unref();
+
+    persistenceTimer = setInterval(() => {
+      void registry?.persistAll().catch((error: unknown) => {
+        logEvent("persistence_error", {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, 10_000);
+    persistenceTimer.unref();
 
     await Promise.all([
       waitForListening(proxy.server1),
@@ -322,8 +335,12 @@ export async function startProxyEngine(config: EngineConfig): Promise<ProxyEngin
         if (cleanupTimer) {
           clearInterval(cleanupTimer);
         }
+        if (persistenceTimer) {
+          clearInterval(persistenceTimer);
+        }
 
         try {
+          await registry?.persistAll();
           registry?.closeAll();
           proxy?.close();
 
@@ -341,8 +358,12 @@ export async function startProxyEngine(config: EngineConfig): Promise<ProxyEngin
     if (cleanupTimer) {
       clearInterval(cleanupTimer);
     }
+    if (persistenceTimer) {
+      clearInterval(persistenceTimer);
+    }
 
     try {
+      await registry?.persistAll();
       registry?.closeAll();
       proxy?.close();
 

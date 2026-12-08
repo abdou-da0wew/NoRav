@@ -1,4 +1,8 @@
 import type { Proxy as HammerheadProxy } from "testcafe-hammerhead";
+import {
+  type PersistedEngineSession,
+  SessionPersistence,
+} from "./session-persistence.js";
 import { NoRavSession } from "./session.js";
 
 export interface SessionEntry {
@@ -9,14 +13,42 @@ export interface SessionEntry {
 
 type SessionProxy = Pick<HammerheadProxy, "closeSession">;
 
+type CookieJarState = {
+  serializeJar(): string;
+  setJar(serialized: string): void;
+};
+
 export class SessionRegistry {
   private readonly sessionsByOwner = new Map<string, SessionEntry>();
   private readonly sessionsByEngine = new Map<string, SessionEntry>();
+  private readonly persisted = new Map<string, PersistedEngineSession>();
 
   constructor(
     private readonly proxy: SessionProxy,
-    private readonly dashboardOrigin = "http://127.0.0.1:7845",
+    private readonly persistence?: SessionPersistence,
   ) {}
+
+  async initialize(): Promise<void> {
+    if (!this.persistence) {
+      return;
+    }
+
+    const entries = await this.persistence.load();
+    for (const [owner, entry] of entries) {
+      this.persisted.set(owner, entry);
+      const session = new NoRavSession();
+      session.id = entry.engineId;
+      (session.cookies as unknown as CookieJarState).setJar(entry.cookieJar);
+      session.disableCrossDomainForNoRav();
+      const restored: SessionEntry = {
+        session,
+        engineId: entry.engineId,
+        lastUsed: entry.lastUsed,
+      };
+      this.sessionsByOwner.set(owner, restored);
+      this.sessionsByEngine.set(entry.engineId, restored);
+    }
+  }
 
   get size(): number {
     return this.sessionsByOwner.size;
@@ -26,7 +58,12 @@ export class SessionRegistry {
     let entry = this.sessionsByOwner.get(ownerSession);
 
     if (!entry) {
-      const session = new NoRavSession(this.dashboardOrigin);
+      const session = new NoRavSession();
+      const saved = this.persisted.get(ownerSession);
+      if (saved) {
+        session.id = saved.engineId;
+        (session.cookies as unknown as CookieJarState).setJar(saved.cookieJar);
+      }
       session.disableCrossDomainForNoRav();
       entry = {
         session,
@@ -66,6 +103,8 @@ export class SessionRegistry {
 
     this.sessionsByOwner.delete(ownerSession);
     this.sessionsByEngine.delete(entry.engineId);
+    this.persisted.delete(ownerSession);
+    void this.persistence?.save(this.persisted).catch(() => undefined);
     this.proxy.closeSession(entry.session);
     return true;
   }
@@ -81,6 +120,24 @@ export class SessionRegistry {
     }
 
     return removed;
+  }
+
+  async persistAll(): Promise<void> {
+    if (!this.persistence) {
+      return;
+    }
+
+    for (const [owner, entry] of this.sessionsByOwner) {
+      const cookieJar = (
+        entry.session.cookies as unknown as CookieJarState
+      ).serializeJar();
+      this.persisted.set(owner, {
+        engineId: entry.engineId,
+        cookieJar,
+        lastUsed: entry.lastUsed,
+      });
+    }
+    await this.persistence.save(this.persisted);
   }
 
   closeAll(): void {

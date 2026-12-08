@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -240,7 +241,7 @@ func (a *app) putSession(id, refresh string, expires time.Time) {
 	a.mu.Lock()
 	a.sessions[id] = &session{jar: a.newSessionJar(), lastSeen: now, createdAt: now, expiresAt: expires, refreshHash: sha256.Sum256([]byte(refresh)), role: "owner"}
 	a.mu.Unlock()
-	a.persistSessions()
+	_ = a.persistSessions()
 }
 
 func (a *app) putSessionDetails(id, refresh string, expires time.Time, role string, r *http.Request, deviceID string) {
@@ -254,7 +255,7 @@ func (a *app) putSessionDetails(id, refresh string, expires time.Time, role stri
 	a.mu.Lock()
 	a.sessions[id] = &session{jar: a.newSessionJar(), lastSeen: now, createdAt: now, expiresAt: expires, refreshHash: sha256.Sum256([]byte(refresh)), role: role, ip: ip, userAgent: r.UserAgent(), deviceHash: deviceHash}
 	a.mu.Unlock()
-	a.persistSessions()
+	_ = a.persistSessions()
 }
 
 func (a *app) ensureDeviceID(w http.ResponseWriter, r *http.Request) string {
@@ -293,9 +294,7 @@ func (a *app) rotateSession(id, currentRefresh, nextRefresh string) (time.Time, 
 		expired := s != nil
 		delete(a.sessions, id)
 		a.mu.Unlock()
-		if expired {
-			a.revokeSession(id)
-		}
+		_ = a.persistSessions()
 		return time.Time{}, false
 	}
 	candidate := sha256.Sum256([]byte(currentRefresh))
@@ -308,36 +307,21 @@ func (a *app) rotateSession(id, currentRefresh, nextRefresh string) (time.Time, 
 	s.expiresAt = expires
 	s.lastSeen = time.Now()
 	a.mu.Unlock()
-	a.persistSessions()
+	_ = a.persistSessions()
 	return expires, true
 }
 
-func (a *app) revokeSession(id string) {
-	if id == "" {
-		return
-	}
+func (a *app) deleteSession(id string) {
 	a.mu.Lock()
 	delete(a.sessions, id)
 	a.mu.Unlock()
-	a.persistSessions()
-	if a.state != nil {
-		_ = a.state.removeSessionState(id)
-	}
-	a.revokeEngineSession(id)
-}
-
-func (a *app) revokeSessions(ids []string) {
-	seen := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if id == "" || seen[id] {
-			continue
+	_ = a.persistSessions()
+	go func() {
+		if err := a.revokeEngineSession(id); err != nil {
+			log.Printf("engine session revocation failed: %v", err)
 		}
-		seen[id] = true
-		a.revokeSession(id)
-	}
+	}()
 }
-
-func (a *app) deleteSession(id string) { a.revokeSession(id) }
 
 func randomToken(size int) (string, error) {
 	b := make([]byte, size)

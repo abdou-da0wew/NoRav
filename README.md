@@ -1,6 +1,8 @@
 # NoRav
 
-NoRav is a self-hosted, browser-style web proxy. The dashboard is a React 19 + Vite app. A Go service handles authentication, session policy, TLS, and the public HTTP gateway; a separate TypeScript/Node.js sidecar uses TestCafe Hammerhead to rewrite destination pages and browser requests. The VDS deployment exposes it through a trusted HTTPS hostname, with Nginx terminating TLS before the loopback-only Go gateway.
+NoRav is a self-hosted, browser-style web proxy. The dashboard is a React 19 + Vite app built with Bun. A Go service handles authentication, session policy, TLS, durable state, and the public HTTP gateway; a separate TypeScript/Node.js sidecar uses TestCafe Hammerhead to rewrite destination pages and browser requests. The VDS deployment exposes it through a trusted HTTPS hostname, with Nginx terminating TLS before the loopback-only Go gateway.
+
+Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the preserved runtime topology, state model, protocol matrix, and Vercel limits; [docs/AUDIT.md](docs/AUDIT.md) maps known backend issues and constraints. Vercel Hobby can host the static Bun/Vite dashboard, but the Go gateway and Hammerhead sidecar require a persistent self-hosted origin. No HTTP rewrite proxy can transparently support raw TCP/UDP, WebRTC relays, WebTransport/QUIC, or guarantee that a destination's anti-bot system will not detect proxy traffic.
 
 ## Runtime addresses
 
@@ -25,6 +27,8 @@ go build -trimpath -ldflags='-s -w' -o ../norav .
 ```
 
 The Vite development server is local-only at `127.0.0.1:5173`. The Go binary serves the production bundle from `./dist` by default. The engine source is TypeScript under `proxy-engine/src`, with strict compiler checks. Prettier owns formatting, Oxlint owns linting, and Biome is used only for import organization. Run `bun run engine:check` before building; it executes the import, format, type, lint, unit, and engine integration checks.
+
+For a Vercel Hobby static dashboard, use `vercel.json` (Bun install + `bun run build:vercel`) and set `VITE_NORAV_API_ORIGIN` and `VITE_NORAV_PROXY_ORIGIN` to the HTTPS self-hosted origins. Configure the matching `NORAV_DASHBOARD_ORIGIN(S)`, `NORAV_PUBLIC_PROXY_ORIGIN`, shared `NORAV_COOKIE_DOMAIN`, `NORAV_COOKIE_SAMESITE=none`, `NORAV_SECURE_COOKIE=true`, and `NORAV_COOKIE_PARTITIONED=true` on the Go service. Vercel does not run the Go gateway or Hammerhead sidecar; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 The proxy engine and Go gateway run as separate user-level systemd services. Install both units after building the frontend, Go binary, and TypeScript engine:
 
@@ -77,7 +81,7 @@ When TLS is configured, NoRav automatically marks its session cookies `Secure`. 
 
 Let's Encrypt supports publicly trusted IP-address certificates via Certbot 5.4+ and its `shortlived` profile. These certificates last 160 hours and must be renewed automatically. The webroot challenge path must be served by the existing port-80 web server; do not stop or replace another service to run the standalone challenge. See the [Let's Encrypt IP certificate instructions](https://letsencrypt.org/2026/03/11/shorter-certs-certbot) before setting this up.
 
-**Important:** the current VDS deployment is HTTP, not HTTPS. The proxy's connection to destination websites uses their real hostname with TLS where the destination uses HTTPS, but the connection between your browser and the raw VDS IP is not encrypted until you configure a trusted certificate or TLS reverse proxy. Do not use the HTTP deployment over an untrusted network for passwords or sensitive browsing.
+**Important:** the deployed VDS configuration terminates TLS at Nginx on both origins. The proxy's connection to destination websites also uses their real hostname with TLS where the destination uses HTTPS. A direct Go deployment without `NORAV_TLS_CERT_FILE`/`NORAV_TLS_KEY_FILE` or a trusted TLS reverse proxy is HTTP between the browser and raw IPv4 host; do not use that mode over an untrusted network for passwords or sensitive browsing. Direct IPv4 HTTPS requires a publicly trusted IP-address certificate or a TLS reverse proxy on the same host.
 
 ## Configuration
 
@@ -101,11 +105,22 @@ Let's Encrypt supports publicly trusted IP-address certificates via Certbot 5.4+
 | `NORAV_SECURE_COOKIE` | automatic with TLS | Mark session cookies Secure |
 | `NORAV_TRUSTED_PROXIES` | unset | Comma-separated trusted proxy IPs/CIDRs for forwarded client-IP headers |
 | `NORAV_METRICS_TOKEN` | unset | Optional bearer token for Prometheus metrics |
+| `NORAV_STATE_DIR` | `./data` | Encrypted NoRav session and website-profile state |
+| `NORAV_PUBLIC_PROXY_ORIGIN` | unset | Exact public proxy origin; required for default-port or Vercel-style deployments |
+| `NORAV_DASHBOARD_ORIGIN` | engine default | Exact dashboard origin used by engine `postMessage` and Go CORS |
+| `NORAV_DASHBOARD_ORIGINS` | unset | Comma-separated exact dashboard origins for preview deployments |
+| `NORAV_COOKIE_DOMAIN` | unset | Shared parent domain for cross-origin dashboard/proxy cookies |
+| `NORAV_COOKIE_SAMESITE` | `strict` | `strict`, `lax`, or `none`; `none` requires Secure |
+| `NORAV_COOKIE_PARTITIONED` | `false` | CHIPS/Partitioned cookies for cross-site Vercel dashboards |
+| `VITE_NORAV_API_ORIGIN` | unset | Self-hosted Go API origin used by a Vercel-hosted dashboard |
+| `VITE_NORAV_PROXY_ORIGIN` | derived | Exact public proxy origin used for iframe message validation |
 
 ## Proxy capabilities
 
 - HTTP and HTTPS destinations, redirects, forms, common HTML links, images, `srcset`, fonts, CSS `url()` and `@import`, scripts, common fetch/XHR traffic, EventSource, WebSockets, and streaming media responses.
 - Per-session destination cookies managed by the Hammerhead session. NoRav authentication and refresh cookies remain HttpOnly and are isolated from destination pages.
+- Encrypted durable NoRav sessions, engine IDs, and per-user/per-origin website profile snapshots. The browser bridge backs up local/session storage, visible cookies, IndexedDB object stores, and Cache Storage; HttpOnly cookies and password-manager secrets are intentionally not exposed.
+- HTTP/2 at the TLS edge, pooled loopback transports, HTTP/WebSocket upgrade forwarding, SSE/streaming flush behavior, and bounded reverse-proxy buffers.
 - Per-request IDs and W3C trace IDs, structured logs, client-IP attribution, per-IP counters, recent request events, and Prometheus metrics.
 - Destination validation and DNS resolution checks reject private, loopback, link-local, multicast, reserved, and metadata-service addresses. Destination ports are limited to 80, 443, 8080, and 8443.
 - Per-IP concurrency limiting and login-attempt rate limiting.
@@ -127,4 +142,6 @@ The interface is split into route/feature files and uses the installed Arc regis
 
 ## Compatibility notes
 
-A reverse proxy cannot perfectly impersonate a full browser for every origin. Sites that require service workers, strict origin-bound APIs, certificate pinning, unusual authentication flows, WebRTC, browser extensions, or hard-coded absolute origins may partially fail. The bridge disables service-worker registration and rewrites common request/resource paths; it does not rewrite every possible JavaScript-generated URL. The proxy also intentionally rejects private/internal destinations rather than acting as a way into the VDS's private network.
+A reverse proxy cannot perfectly impersonate a full browser for every origin. Sites that require service workers, strict origin-bound APIs, certificate pinning, unusual authentication flows, WebRTC, browser extensions, or hard-coded absolute origins may partially fail. Hammerhead rewrites common request/resource paths; it does not rewrite every possible JavaScript-generated URL. The proxy also intentionally rejects private/internal destinations rather than acting as a way into the VDS's private network.
+
+Raw TCP, raw UDP, WebRTC ICE relays, WebTransport/QUIC/HTTP3, and OS/browser password-manager stores require protocols or APIs that an HTTP rewriting proxy does not expose. Destination anti-bot systems may still identify proxy traffic through IP reputation, TLS fingerprints, account behavior, CAPTCHAs, or server-side analytics; NoRav does not promise stealth or spoof anti-bot telemetry.

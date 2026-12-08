@@ -22,6 +22,41 @@ func dashboardHeaders(next http.Handler) http.Handler {
 	})
 }
 
+func (a *app) apiCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Origin")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		allowedOrigin := ""
+		if origin != "" {
+			canonical, err := canonicalOrigin(origin)
+			if err == nil && (sameOrigin(r) || a.isAllowedBrowserOrigin(canonical)) {
+				allowedOrigin = canonical
+			}
+			if strings.HasPrefix(r.URL.Path, "/api/") && allowedOrigin == "" {
+				http.Error(w, "origin not allowed", http.StatusForbidden)
+				return
+			}
+		}
+		if allowedOrigin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, traceparent")
+			w.Header().Add("Vary", "Access-Control-Request-Method")
+			w.Header().Add("Vary", "Access-Control-Request-Headers")
+		}
+		if r.Method == http.MethodOptions && strings.HasPrefix(r.URL.Path, "/api/") {
+			if allowedOrigin != "" {
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-NoRav-Profile-Token, X-Requested-With")
+				w.Header().Set("Access-Control-Max-Age", "600")
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (a *app) staticHandler() http.Handler {
 	files := http.FileServer(http.Dir(a.cfg.webRoot))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

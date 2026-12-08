@@ -136,7 +136,8 @@ func TestEngineProxyPreservesUpstreamRateLimitAndStripsOriginScopedHeaders(t *te
 	}))
 	defer upstream.Close()
 
-	proxy, err := newEngineProxy(strings.TrimPrefix(upstream.URL, "http://"))
+	a := &app{cfg: config{cookieKey: []byte("test-cookie-signing-key")}}
+	proxy, err := a.newEngineProxy(strings.TrimPrefix(upstream.URL, "http://"))
 	if err != nil {
 		t.Fatalf("newEngineProxy() error = %v", err)
 	}

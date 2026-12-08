@@ -151,25 +151,34 @@ func (a *app) handleProxyOptions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin required", http.StatusForbidden)
 		return
 	}
-	parsed, err := url.Parse(origin)
+	canonical, err := canonicalOrigin(origin)
+	if err != nil {
+		http.Error(w, "origin not allowed", http.StatusForbidden)
+		return
+	}
+	parsed, err := url.Parse(canonical)
 	requestHost, hostErr := url.Parse("//" + r.Host)
 	if err != nil || hostErr != nil || parsed.Hostname() == "" || requestHost.Hostname() == "" {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
-	if !strings.EqualFold(parsed.Hostname(), requestHost.Hostname()) {
-		http.Error(w, "origin not allowed", http.StatusForbidden)
-		return
+	configured := a.isAllowedBrowserOrigin(canonical)
+	if !configured {
+		if !strings.EqualFold(parsed.Scheme, requestScheme(r)) || !strings.EqualFold(parsed.Hostname(), requestHost.Hostname()) {
+			http.Error(w, "origin not allowed", http.StatusForbidden)
+			return
+		}
+		port := parsed.Port()
+		if port != portOf(a.cfg.uiAddr) && port != portOf(a.cfg.proxyAddr) && port != a.cfg.publicProxyPort {
+			http.Error(w, "origin not allowed", http.StatusForbidden)
+			return
+		}
 	}
-	port := parsed.Port()
-	if port != portOf(a.cfg.uiAddr) && port != portOf(a.cfg.proxyAddr) {
-		http.Error(w, "origin not allowed", http.StatusForbidden)
-		return
-	}
-	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Add("Vary", "Origin")
+	w.Header().Set("Access-Control-Allow-Origin", canonical)
 	w.Header().Set("Access-Control-Allow-Credentials", "true")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-NoRav-Target, X-NoRav-Origin, X-NoRav-Referer")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-NoRav-Target, X-NoRav-Origin, X-NoRav-Referer, X-NoRav-Profile-Token")
 	w.Header().Set("Access-Control-Max-Age", "600")
 	w.WriteHeader(http.StatusNoContent)
 }

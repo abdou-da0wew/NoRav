@@ -13,7 +13,10 @@ export class SessionRegistry {
   private readonly sessionsByOwner = new Map<string, SessionEntry>();
   private readonly sessionsByEngine = new Map<string, SessionEntry>();
 
-  constructor(private readonly proxy: SessionProxy) {}
+  constructor(
+    private readonly proxy: SessionProxy,
+    private readonly dashboardOrigin = "http://127.0.0.1:7845",
+  ) {}
 
   get size(): number {
     return this.sessionsByOwner.size;
@@ -23,7 +26,7 @@ export class SessionRegistry {
     let entry = this.sessionsByOwner.get(ownerSession);
 
     if (!entry) {
-      const session = new NoRavSession();
+      const session = new NoRavSession(this.dashboardOrigin);
       session.disableCrossDomainForNoRav();
       entry = {
         session,

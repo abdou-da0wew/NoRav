@@ -11,6 +11,8 @@ ExecStart=/home/celestial-dev/NoRav/norav
 Environment=NORAV_UI_ADDR=127.0.0.1:17845
 Environment=NORAV_PROXY_ADDR=127.0.0.1:17899
 Environment=NORAV_PUBLIC_PROXY_PORT=8099
+Environment=NORAV_PUBLIC_PROXY_ORIGIN=https://celestial-bot.work.gd:8099
+Environment=NORAV_DASHBOARD_ORIGIN=https://celestial-bot.work.gd:7845
 Environment=NORAV_SECURE_COOKIE=true
 Environment=NORAV_TRUSTED_PROXIES=127.0.0.1/32,::1/128
 Environment=NORAV_ENGINE_PROXY_ADDR=127.0.0.1:17860

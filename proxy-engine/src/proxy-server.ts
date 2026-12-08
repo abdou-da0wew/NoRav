@@ -283,7 +283,7 @@ export async function startProxyEngine(config: EngineConfig): Promise<ProxyEngin
   try {
     const internalToken = createInternalTokenFromConfig(config);
     proxy = createHammerheadProxy(config);
-    registry = new SessionRegistry(proxy);
+    registry = new SessionRegistry(proxy, config.dashboardOrigin.origin);
 
     const handler = createControlHandler(registry, internalToken, proxy);
     controlServer = http.createServer((request, response) => {

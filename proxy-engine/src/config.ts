@@ -9,6 +9,7 @@ export interface EngineConfig {
   readonly controlPort: number;
   readonly keyFile: string;
   readonly publicOrigin: URL;
+  readonly dashboardOrigin: URL;
   readonly sessionLifetimeMs: number;
 }
 
@@ -30,14 +31,13 @@ function parsePort(name: string, fallback: number): number {
   return value;
 }
 
-function parsePublicOrigin(raw: string | undefined): URL {
-  const value = raw ?? "http://127.0.0.1:8099";
+function parseOrigin(name: string, raw: string | undefined): URL {
   let origin: URL;
 
   try {
-    origin = new URL(value);
+    origin = new URL(raw ?? "");
   } catch {
-    throw new Error("NORAV_PUBLIC_ORIGIN must be a valid absolute URL");
+    throw new Error(`${name} must be a valid absolute URL`);
   }
 
   if (
@@ -50,11 +50,11 @@ function parsePublicOrigin(raw: string | undefined): URL {
     origin.hash
   ) {
     throw new Error(
-      "NORAV_PUBLIC_ORIGIN must contain only an HTTP(S) origin, without credentials, path, query, or fragment",
+      `${name} must contain only an HTTP(S) origin, without credentials, path, query, or fragment`,
     );
   }
 
-  return origin;
+  return new URL(origin.origin);
 }
 
 export function loadConfig(): EngineConfig {
@@ -66,6 +66,17 @@ export function loadConfig(): EngineConfig {
     throw new Error("Proxy, cross-domain, and control ports must be different");
   }
 
+  const publicOrigin = parseOrigin(
+    "NORAV_PUBLIC_ORIGIN",
+    process.env.NORAV_PUBLIC_ORIGIN ?? "http://127.0.0.1:8099",
+  );
+  const dashboardFallback = new URL(publicOrigin.origin);
+  dashboardFallback.port = "7845";
+  const dashboardOrigin = parseOrigin(
+    "NORAV_DASHBOARD_ORIGIN",
+    process.env.NORAV_DASHBOARD_ORIGIN ?? dashboardFallback.origin,
+  );
+
   return {
     bindHost: "127.0.0.1",
     enginePort,
@@ -75,7 +86,8 @@ export function loadConfig(): EngineConfig {
       process.env.NORAV_ACCESS_KEY_FILE ??
         resolve(import.meta.dirname, "../../../data/access.key"),
     ),
-    publicOrigin: parsePublicOrigin(process.env.NORAV_PUBLIC_ORIGIN),
+    publicOrigin,
+    dashboardOrigin,
     sessionLifetimeMs: DEFAULT_SESSION_LIFETIME_MS,
   };
 }

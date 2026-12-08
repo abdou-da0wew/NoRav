@@ -29,10 +29,20 @@ type sessionView struct {
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
-func (a *app) securityFile() string { return filepath.Join("data", "friend-access.json") }
+func (a *app) stateDirectory() string {
+	if a.cfg.stateDir != "" {
+		return a.cfg.stateDir
+	}
+	return "data"
+}
+
+func (a *app) securityFile() string { return filepath.Join(a.stateDirectory(), "friend-access.json") }
 
 func (a *app) loadFriendSecurity() error {
-	if err := os.MkdirAll("data", 0700); err != nil {
+	if err := os.MkdirAll(a.stateDirectory(), 0700); err != nil {
+		return err
+	}
+	if err := os.Chmod(a.stateDirectory(), 0700); err != nil {
 		return err
 	}
 	state := friendSecurityState{}
@@ -103,7 +113,7 @@ func (a *app) handleFriendLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	if !sameOrigin(r) {
+	if !a.sameOrigin(r) {
 		http.Error(w, "origin not allowed", 403)
 		return
 	}
@@ -193,7 +203,7 @@ func (a *app) handleAdminFriends(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
+	if !a.sameOrigin(r) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
@@ -216,6 +226,7 @@ func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "Use a PIN containing 4 to 12 digits."})
 		return
 	}
+	var revoked []string
 	a.mu.Lock()
 	if input.Enabled {
 		a.friendPinHash = a.hashFriendPIN(input.PIN)
@@ -223,12 +234,15 @@ func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
 		a.friendPinHash = nil
 		for id, sess := range a.sessions {
 			if sess.role == "friend" {
+				revoked = append(revoked, id)
 				delete(a.sessions, id)
 			}
 		}
 	}
 	err := a.saveFriendSecurityLocked()
 	a.mu.Unlock()
+	a.persistSessions()
+	a.revokeSessions(revoked)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": "Could not save friend access settings."})
 		return
@@ -237,7 +251,7 @@ func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
+	if !a.sameOrigin(r) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
@@ -261,15 +275,18 @@ func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	var revoked []string
 	switch action {
 	case "revoke", "kick":
+		revoked = append(revoked, id)
 		delete(a.sessions, id)
 	case "ban-ip":
 		if s.ip != "" {
 			a.bannedIPs[s.ip] = true
 		}
 		for sid, other := range a.sessions {
-			if other.ip == s.ip {
+			if s.ip != "" && other.ip == s.ip {
+				revoked = append(revoked, sid)
 				delete(a.sessions, sid)
 			}
 		}
@@ -278,7 +295,8 @@ func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
 			a.bannedDevices[s.deviceHash] = true
 		}
 		for sid, other := range a.sessions {
-			if other.deviceHash == s.deviceHash {
+			if s.deviceHash != "" && other.deviceHash == s.deviceHash {
+				revoked = append(revoked, sid)
 				delete(a.sessions, sid)
 			}
 		}
@@ -289,6 +307,8 @@ func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
 	}
 	err := a.saveFriendSecurityLocked()
 	a.mu.Unlock()
+	a.persistSessions()
+	a.revokeSessions(revoked)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": "Could not save the session action."})
 		return

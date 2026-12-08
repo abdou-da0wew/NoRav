@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,7 +30,7 @@ func (a *app) handleProxySession(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !sameOrigin(r) {
+	if !a.sameOrigin(r) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
@@ -74,6 +76,7 @@ func (a *app) handleProxySession(w http.ResponseWriter, r *http.Request) {
 		active.engineID = result.EngineID
 	}
 	a.mu.Unlock()
+	a.persistSessions()
 
 	writeJSON(w, http.StatusOK, map[string]string{"url": result.URL})
 }
@@ -83,40 +86,45 @@ func (a *app) validEngineURL(r *http.Request, raw, engineID string) bool {
 	if err != nil || !parsed.IsAbs() || parsed.User != nil {
 		return false
 	}
-	scheme := "http"
+	scheme := requestScheme(r)
 	host := r.Host
-	if r.TLS != nil {
-		scheme = "https"
-	}
 	if remoteIP(r.RemoteAddr).IsLoopback() {
-		forwardedProto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
-		if forwardedProto == "http" || forwardedProto == "https" {
-			scheme = forwardedProto
-		}
 		if forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); forwardedHost != "" {
 			host = forwardedHost
 		}
 	}
-	if parsed.Scheme != scheme {
-		return false
+	if a.cfg.publicProxyOrigin != nil {
+		expected := a.cfg.publicProxyOrigin
+		if !strings.EqualFold(parsed.Scheme, expected.Scheme) || !strings.EqualFold(parsed.Host, expected.Host) {
+			return false
+		}
+	} else {
+		if !strings.EqualFold(parsed.Scheme, scheme) {
+			return false
+		}
+		hostname, _, err := net.SplitHostPort(host)
+		if err != nil {
+			hostname = strings.Trim(host, "[]")
+		}
+		if hostname == "" {
+			return false
+		}
+		publicPort := a.cfg.publicProxyPort
+		if publicPort == "" {
+			publicPort = portOf(a.cfg.proxyAddr)
+		}
+		if publicPort == "" {
+			return false
+		}
+		if !strings.EqualFold(parsed.Host, net.JoinHostPort(hostname, publicPort)) {
+			return false
+		}
 	}
-	hostname, _, err := net.SplitHostPort(host)
-	if err != nil {
-		hostname = strings.Trim(host, "[]")
+	first := strings.SplitN(strings.Trim(parsed.Path, "/"), "/", 2)[0]
+	if descriptor := strings.IndexByte(first, '!'); descriptor >= 0 {
+		first = first[:descriptor]
 	}
-	if hostname == "" {
-		return false
-	}
-	publicPort := a.cfg.publicProxyPort
-	if publicPort == "" {
-		publicPort = portOf(a.cfg.proxyAddr)
-	}
-	expectedHost := net.JoinHostPort(hostname, publicPort)
-	if !strings.EqualFold(parsed.Host, expectedHost) {
-		return false
-	}
-	first := strings.Split(strings.Trim(parsed.Path, "/"), "/")[0]
-	return first == engineID
+	return first != "" && first == engineID
 }
 
 func (a *app) handleEngineProxy(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +136,15 @@ func (a *app) handleEngineProxy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The browsing engine is not ready.", http.StatusBadGateway)
 		return
 	}
+	if a.requestLimiter != nil {
+		clientIP := a.clientIP(r)
+		if !a.requestLimiter.acquire(clientIP) {
+			w.Header().Set("Retry-After", "2")
+			http.Error(w, "Too many parallel requests from this client.", http.StatusTooManyRequests)
+			return
+		}
+		defer a.requestLimiter.release(clientIP)
+	}
 	sess, ok := a.requireSession(w, r)
 	if !ok {
 		return
@@ -138,6 +155,14 @@ func (a *app) handleEngineProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionKey := rCookieValue(r, sessionCookie)
 
+	a.mu.Lock()
+	activeEngineID := sess.engineID
+	allowed := engineID != "" && activeEngineID != "" &&
+		activeEngineID == engineID && a.sessions[sessionKey] == sess
+	a.mu.Unlock()
+	contextValue := engineSessionContext{sessionKey: sessionKey, engineID: activeEngineID}
+	r = r.WithContext(context.WithValue(r.Context(), engineSessionContextKey{}, contextValue))
+
 	// Hammerhead serves a small fixed set of shared runtime resources and its
 	// cookie/message transport outside the per-session URL namespace. These
 	// endpoints are available only to authenticated NoRav sessions; all
@@ -146,11 +171,6 @@ func (a *app) handleEngineProxy(w http.ResponseWriter, r *http.Request) {
 		a.engineProxy.ServeHTTP(w, r)
 		return
 	}
-
-	a.mu.Lock()
-	allowed := engineID != "" && sess.engineID != "" &&
-		sess.engineID == engineID && a.sessions[sessionKey] == sess
-	a.mu.Unlock()
 	if !allowed {
 		if a.recoverStaleEngineNavigation(w, r, sessionKey, sess) {
 			return
@@ -209,6 +229,7 @@ func (a *app) recoverStaleEngineNavigation(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "The NoRav session expired. Unlock the dashboard and retry.", http.StatusUnauthorized)
 		return true
 	}
+	a.persistSessions()
 
 	http.Redirect(w, r, result.URL, http.StatusTemporaryRedirect)
 	return true
@@ -233,40 +254,74 @@ func destinationFromEnginePath(proxyPath, rawQuery string) (*url.URL, bool) {
 	return target, true
 }
 
-func (a *app) requestEngineSession(r *http.Request, sessionKey, target string) (engineSessionResponse, error) {
-	var result engineSessionResponse
-	payload, err := json.Marshal(map[string]string{"sessionKey": sessionKey, "target": target})
-	if err != nil {
-		return result, fmt.Errorf("prepare engine session: %w", err)
+func newEngineControlClient() *http.Client {
+	transport := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   0,
+		ExpectContinueTimeout: time.Second,
+		DisableCompression:    true,
+		ForceAttemptHTTP2:     false,
 	}
-	endpoint := "http://" + a.cfg.engineControlAddr + "/session"
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, bytes.NewReader(payload))
+	return &http.Client{Timeout: 12 * time.Second, Transport: transport}
+}
+
+func (a *app) controlRequest(ctx context.Context, path string, payload any, dst any) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
-		return result, fmt.Errorf("build engine session request: %w", err)
+		return fmt.Errorf("prepare engine control request: %w", err)
+	}
+	endpoint := "http://" + a.cfg.engineControlAddr + path
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build engine control request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-NoRav-Internal-Token", hex.EncodeToString(a.cfg.cookieKey))
-	client := &http.Client{
-		Timeout: 12 * time.Second,
-		Transport: &http.Transport{
-			Proxy:        nil,
-			DialContext:  (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			MaxIdleConns: 8, MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second,
-		},
+	client := a.engineControlClient
+	if client == nil {
+		client = newEngineControlClient()
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return result, fmt.Errorf("request engine session: %w", err)
+		return fmt.Errorf("engine control request: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return result, fmt.Errorf("engine session returned status %d", resp.StatusCode)
+		return fmt.Errorf("engine control returned status %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&result); err != nil {
-		return result, fmt.Errorf("decode engine session response: %w", err)
+	if dst == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil
 	}
-	return result, nil
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(dst); err != nil {
+		return fmt.Errorf("decode engine control response: %w", err)
+	}
+	return nil
+}
+
+func (a *app) requestEngineSession(r *http.Request, sessionKey, target string) (engineSessionResponse, error) {
+	var result engineSessionResponse
+	err := a.controlRequest(r.Context(), "/session", map[string]string{"sessionKey": sessionKey, "target": target}, &result)
+	return result, err
+}
+
+func (a *app) revokeEngineSession(sessionKey string) {
+	if a.engineControlClient == nil || sessionKey == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := a.controlRequest(ctx, "/revoke", map[string]string{"sessionKey": sessionKey}, nil); err != nil {
+		slogStateError("revoke_engine_session", err)
+	}
 }
 
 func rCookieValue(r *http.Request, name string) string {
@@ -282,7 +337,7 @@ func stripNoRavCookies(raw string) string {
 		return raw
 	}
 	blocked := map[string]struct{}{
-		authCookie: {}, sessionCookie: {}, refreshCookie: {}, "norav_device": {},
+		authCookie: {}, sessionCookie: {}, refreshCookie: {}, "norav_device": {}, profileSiteCookieName: {},
 	}
 	parts := strings.Split(raw, ";")
 	kept := make([]string, 0, len(parts))
@@ -295,7 +350,23 @@ func stripNoRavCookies(raw string) string {
 	return strings.Join(kept, "; ")
 }
 
-func newEngineProxy(addr string) (*httputil.ReverseProxy, error) {
+type proxyBufferPool struct{ pool sync.Pool }
+
+func (p *proxyBufferPool) Get() []byte {
+	if buffer, ok := p.pool.Get().([]byte); ok {
+		return buffer[:0]
+	}
+	return make([]byte, 0, 32<<10)
+}
+
+func (p *proxyBufferPool) Put(buffer []byte) {
+	if cap(buffer) == 0 || cap(buffer) > 1<<20 {
+		return
+	}
+	p.pool.Put(buffer[:0])
+}
+
+func (a *app) newEngineProxy(addr string) (*httputil.ReverseProxy, error) {
 	target, err := url.Parse("http://" + addr)
 	if err != nil || target.Host == "" {
 		return nil, fmt.Errorf("invalid proxy engine address")
@@ -314,7 +385,21 @@ func newEngineProxy(addr string) (*httputil.ReverseProxy, error) {
 			req.Header.Set("Cookie", filtered)
 		}
 		req.Header.Del("X-NoRav-Internal-Token")
+		req.Header.Del("X-NoRav-Internal-Session")
+		req.Header.Del("X-NoRav-Profile-Token")
 	}
+	proxy.Transport = &http.Transport{
+		Proxy:                 nil,
+		DialContext:           (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   128,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   0,
+		ExpectContinueTimeout: time.Second,
+		DisableCompression:    true,
+		ForceAttemptHTTP2:     false,
+	}
+	proxy.BufferPool = &proxyBufferPool{}
 	proxy.FlushInterval = -1
 	proxy.ModifyResponse = func(response *http.Response) error {
 		normalizeProxyResponseHeaders(response.Header)
@@ -332,6 +417,7 @@ func newEngineProxy(addr string) (*httputil.ReverseProxy, error) {
 				}
 			}
 		}
+		a.addProfileTokenToDocument(response)
 		return nil
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {

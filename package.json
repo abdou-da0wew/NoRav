@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && bun run engine:build && vite build",
+    "build:vercel": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
     "engine:build": "cd proxy-engine && bun run build",

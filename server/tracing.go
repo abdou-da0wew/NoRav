@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -167,6 +168,20 @@ func (w *trackingResponseWriter) Flush() {
 	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
 		flusher.Flush()
 	}
+}
+
+func (w *trackingResponseWriter) ReadFrom(source io.Reader) (int64, error) {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	if readerFrom, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		written, err := readerFrom.ReadFrom(source)
+		w.bytes += written
+		return written, err
+	}
+	written, err := io.Copy(w.ResponseWriter, source)
+	w.bytes += written
+	return written, err
 }
 
 func (w *trackingResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

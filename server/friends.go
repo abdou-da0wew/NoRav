@@ -114,7 +114,7 @@ func (a *app) handleFriendLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	if !sameOrigin(r) {
+	if !a.sameOrigin(r) {
 		http.Error(w, "origin not allowed", 403)
 		return
 	}
@@ -204,7 +204,7 @@ func (a *app) handleAdminFriends(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
+	if !a.sameOrigin(r) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
@@ -227,6 +227,7 @@ func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "Use a PIN containing 4 to 12 digits."})
 		return
 	}
+	var revoked []string
 	a.mu.Lock()
 	if input.Enabled {
 		a.friendPinHash = a.hashFriendPIN(input.PIN)
@@ -234,6 +235,7 @@ func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
 		a.friendPinHash = nil
 		for id, sess := range a.sessions {
 			if sess.role == "friend" {
+				revoked = append(revoked, id)
 				delete(a.sessions, id)
 				go func(sessionKey string) {
 					if err := a.revokeEngineSession(sessionKey); err != nil {
@@ -245,6 +247,8 @@ func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
 	}
 	err := a.saveFriendSecurityLocked()
 	a.mu.Unlock()
+	a.persistSessions()
+	a.revokeSessions(revoked)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": "Could not save friend access settings."})
 		return
@@ -254,7 +258,7 @@ func (a *app) handleAdminFriendPIN(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
-	if !sameOrigin(r) {
+	if !a.sameOrigin(r) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
@@ -281,6 +285,7 @@ func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
 	revoked := make([]string, 0, 1)
 	switch action {
 	case "revoke", "kick":
+		revoked = append(revoked, id)
 		delete(a.sessions, id)
 		revoked = append(revoked, id)
 	case "ban-ip":
@@ -288,7 +293,8 @@ func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
 			a.bannedIPs[s.ip] = true
 		}
 		for sid, other := range a.sessions {
-			if other.ip == s.ip {
+			if s.ip != "" && other.ip == s.ip {
+				revoked = append(revoked, sid)
 				delete(a.sessions, sid)
 				revoked = append(revoked, sid)
 			}
@@ -298,7 +304,8 @@ func (a *app) handleAdminSessionAction(w http.ResponseWriter, r *http.Request) {
 			a.bannedDevices[s.deviceHash] = true
 		}
 		for sid, other := range a.sessions {
-			if other.deviceHash == s.deviceHash {
+			if s.deviceHash != "" && other.deviceHash == s.deviceHash {
+				revoked = append(revoked, sid)
 				delete(a.sessions, sid)
 				revoked = append(revoked, sid)
 			}

@@ -61,6 +61,7 @@ test("starts, authenticates, opens, rejects, and revokes engine sessions", async
     keyFile,
     stateFile: join(directory, "engine-sessions.enc"),
     publicOrigin: new URL(`http://127.0.0.1:${enginePort}`),
+    dashboardOrigin: new URL("http://127.0.0.1:7845"),
     sessionLifetimeMs: 30 * 24 * 60 * 60 * 1_000,
   };
 

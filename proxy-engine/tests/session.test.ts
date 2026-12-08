@@ -3,10 +3,14 @@ import test from "node:test";
 import { NoRavSession } from "../src/session.js";
 import { SessionRegistry } from "../src/session-registry.js";
 
-test("provides a navigation payload and a quiet iframe payload", async () => {
-  const session = new NoRavSession();
+test("provides an origin-bound navigation payload and profile bridge", async () => {
+  const session = new NoRavSession("https://dashboard.example");
+  const payload = await session.getPayloadScript();
 
-  assert.match(await session.getPayloadScript(), /norav:navigation/);
+  assert.match(payload, /norav:navigation/);
+  assert.match(payload, /"https:\/\/dashboard.example"/);
+  assert.match(payload, /norav:profile:get/);
+  assert.doesNotMatch(payload, /postMessage\([^)]*,\s*'\*'\)/);
   assert.equal(await session.getIframePayloadScript(), "");
 });
 

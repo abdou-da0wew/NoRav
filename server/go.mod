@@ -1,6 +1,6 @@
 module norav/server
 
-go 1.27.1
+go 1.23.4
 
 require (
 	github.com/PuerkitoBio/goquery v1.10.3

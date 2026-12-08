@@ -20,7 +20,6 @@ func loadServerTLS(cfg config) (*tls.Config, error) {
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{pair},
-		NextProtos:   []string{"http/1.1"},
 	}, nil
 }
 

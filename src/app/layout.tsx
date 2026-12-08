@@ -13,6 +13,7 @@ import ThemeSwitch from "@/components/arc/theme-switch/theme-switch";
 import type { CommandItem } from "@/components/arc/command-palette/command-palette";
 import { BootScreen, Brand } from "@/app/brand";
 import { useApp, usePalette } from "@/app/context";
+import { deleteProfile, getProfile, saveProfile, type ProfileSnapshot } from "@/lib/api";
 import { getProxyOrigin } from "@/lib/utils";
 
 const UnlockScreen = lazy(() => import("@/features/auth/unlock-screen").then(module => ({ default: module.UnlockScreen })));
@@ -62,11 +63,39 @@ function Workspace() {
   }
 
   useEffect(() => {
+    type ProfileMessage = {
+      type?: string;
+      url?: string;
+      site?: string;
+      token?: string;
+      requestId?: string;
+      payload?: ProfileSnapshot;
+    };
     const onMessage = (event: MessageEvent) => {
       const frame = document.querySelector<HTMLIFrameElement>(".website-frame");
-      if (event.origin !== getProxyOrigin() || event.source !== frame?.contentWindow) return;
-      if (event.data?.type !== "norav:navigation" || typeof event.data.url !== "string") return;
-      window.dispatchEvent(new CustomEvent("norav:navigation", { detail: event.data.url }));
+      const source = event.source as Window | null;
+      if (event.origin !== getProxyOrigin() || !source || source !== frame?.contentWindow) return;
+      const data = event.data as ProfileMessage | null;
+      if (!data || typeof data !== "object") return;
+      if (data.type === "norav:navigation" && typeof data.url === "string") {
+        window.dispatchEvent(new CustomEvent("norav:navigation", { detail: data.url }));
+        return;
+      }
+      if (typeof data.site !== "string" || typeof data.token !== "string") return;
+      const requestId = typeof data.requestId === "string" ? data.requestId : "";
+      if (data.type === "norav:profile:get") {
+        void getProfile(data.site, data.token)
+          .then(state => source.postMessage({ type: "norav:profile:data", requestId, state }, event.origin))
+          .catch(() => source.postMessage({ type: "norav:profile:data", requestId, state: null, failed: true }, event.origin));
+        return;
+      }
+      if (data.type === "norav:profile:set" && data.payload && typeof data.payload === "object") {
+        void saveProfile(data.site, data.token, data.payload).catch(() => {});
+        return;
+      }
+      if (data.type === "norav:profile:delete") {
+        void deleteProfile(data.site, data.token).catch(() => {});
+      }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);

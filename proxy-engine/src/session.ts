@@ -1,5 +1,6 @@
 import hammerhead from "testcafe-hammerhead";
 import { logEvent } from "./logger.js";
+import { createProfileBridgeScript } from "./profile-bridge.js";
 
 interface PageErrorContext {
   readonly dest?: {
@@ -9,7 +10,9 @@ interface PageErrorContext {
 }
 
 export class NoRavSession extends hammerhead.Session {
-  constructor() {
+  private readonly dashboardOrigin: string;
+
+  constructor(dashboardOrigin = "http://127.0.0.1:7845") {
     super([], {
       allowMultipleWindows: true,
       disablePageCaching: false,
@@ -18,6 +21,7 @@ export class NoRavSession extends hammerhead.Session {
         ajax: 60_000,
       },
     });
+    this.dashboardOrigin = new URL(dashboardOrigin).origin;
   }
 
   override getIframePayloadScript(): Promise<string> {
@@ -28,11 +32,13 @@ export class NoRavSession extends hammerhead.Session {
     return Promise.resolve(
       [
         ";(function(){",
-        "var notify=function(){try{var path=location.pathname||'';var cut=path.indexOf('/',1);if(cut<0)return;var value=path.slice(cut+1)+location.search+location.hash;if(value.indexOf('http://')===0||value.indexOf('https://')===0)parent.postMessage({type:'norav:navigation',url:value},'*')}catch(e){}};",
+        "var DASHBOARD_ORIGIN=" + JSON.stringify(this.dashboardOrigin) + ";",
+        "var notify=function(){try{var path=location.pathname||'';var cut=path.indexOf('/',1);if(cut<0)return;var value=path.slice(cut+1)+location.search+location.hash;if(value.indexOf('http://')===0||value.indexOf('https://')===0)parent.postMessage({type:'norav:navigation',url:value},DASHBOARD_ORIGIN)}catch(e){}};",
         "var push=history.pushState;history.pushState=function(){var result=push.apply(this,arguments);setTimeout(notify,0);return result};",
         "var replace=history.replaceState;history.replaceState=function(){var result=replace.apply(this,arguments);setTimeout(notify,0);return result};",
         "addEventListener('popstate',notify);addEventListener('hashchange',notify);addEventListener('load',notify);setTimeout(notify,0);",
         "})();",
+        createProfileBridgeScript(this.dashboardOrigin),
       ].join("\n"),
     );
   }
